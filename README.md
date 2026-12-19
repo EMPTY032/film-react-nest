@@ -1,36 +1,83 @@
-# FILM!
+# Film · API бронирования билетов
 
-## Установка
+[Афиша](backend/src/films/films.service.ts) · [Бронирование](backend/src/order/order.service.ts) · [Сущности](backend/src/repository/entity) · [Коллекция Postman](film.postman.json)
 
-### MongoDB
+Учебное веб-приложение для кинотеатра. Зритель выбирает фильм, сеанс и места в зале. Сервер возвращает расписание и проверяет, свободны ли выбранные места.
 
-Установите MongoDB скачав дистрибутив с официального сайта или с помощью пакетного менеджера вашей ОС. Также можно воспользоваться Docker (см. ветку `feat/docker`.
+**Моя часть** — сервер на NestJS и TypeScript. Перенёс хранение фильмов и расписания на PostgreSQL, описал связь между фильмом и сеансами в TypeORM и реализовал проверку мест при оформлении заказа. Ниже описан запуск API независимо от клиента React.
 
-Выполните скрипт `test/mongodb_initial_stub.js` в консоли `mongo`.
+Связь фильма с сеансами позволяет получить расписание вместе с данными фильма. Занятые места хранятся у сеанса, поэтому один и тот же ряд и место могут быть доступны на другом показе.
 
-### Бэкенд
+## Запуск API
 
-Перейдите в папку с исходным кодом бэкенда
+Для локальной разработки подойдут Node.js 22, npm, Git и Docker с Compose. Нужны свободные порты 5432 и 3000. Команды рассчитаны на Bash или Zsh и новую локальную базу.
 
-`cd backend`
+### 1. Поднять PostgreSQL 15
 
-Установите зависимости (точно такие же, как в package-lock.json) помощью команд
+```bash
+git clone https://github.com/EMPTY032/film-react-nest.git
+cd film-react-nest
+docker compose up -d db
+docker compose exec -T db pg_isready -U exampleuser -d exampledb
+```
 
-`npm ci` или `yarn install --frozen-lockfile`
+Дождитесь сообщения `accepting connections`. При необходимости повторите последнюю команду.
 
-Создайте `.env` файл из примера `.env.example`, в нём укажите:
+### 2. Загрузить данные
 
-* `DATABASE_DRIVER` - тип драйвера СУБД - в нашем случае это `mongodb` 
-* `DATABASE_URL` - адрес СУБД MongoDB, например `mongodb://127.0.0.1:27017/practicum`.  
+Из корня проекта **один раз на пустой базе** выполните следующие команды до запуска NestJS. Если база уже заполнена, пропустите этот шаг.
 
-MongoDB должна быть установлена и запущена.
+```bash
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U exampleuser -d exampledb < backend/test/prac.init.sql &&
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U exampleuser -d exampledb < backend/test/prac.films.sql &&
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U exampleuser -d exampledb < backend/test/prac.shedules.sql
+```
 
-Запустите бэкенд:
+Сначала создаются таблицы, затем загружаются фильмы и связанные с ними сеансы. Написание `prac.shedules.sql` совпадает с именем файла в репозитории.
 
-`npm start:debug`
+### 3. Настроить сервер
 
-Для проверки отправьте тестовый запрос с помощью Postman или `curl`.
+Создайте `backend/.env`. Эти значения подходят только для локального [Docker Compose](docker-compose.yml).
 
+```dotenv
+DATABASE_DRIVER=postgres
+DATABASE_USERNAME=exampleuser
+DATABASE_PASSWORD=examplepass
+DATABASE_NAME=exampledb
+DATABASE_PORT=5432
+```
 
+```bash
+cd backend
+npm ci
+npm run start:dev
+```
 
+В [конфигурации TypeORM](backend/src/app.module.ts) включена синхронизация схемы. Для экспериментов используйте отдельную учебную базу.
 
+## Проверка
+
+Из второго терминала запросите афишу и расписание фильма из тестовой базы.
+
+```bash
+curl -i http://localhost:3000/api/afisha/films
+curl -i http://localhost:3000/api/afisha/films/0e33c7f6-27a7-4aa0-8e61-65d7e5effecf/shedule
+```
+
+Путь `shedule` соответствует [текущему контроллеру](backend/src/films/films.controller.ts). В расписании найдите сеанс и список занятых мест `taken`.
+
+Для проверки записи **только в локальной тестовой базе** отправьте массив билетов. Пример использует сеанс из начальных данных.
+
+```bash
+curl -i -X POST http://localhost:3000/api/afisha/order \
+  -H 'Content-Type: application/json' \
+  -d '[{"film":"0e33c7f6-27a7-4aa0-8e61-65d7e5effecf","session":"f2e429b0-685d-41f8-a8cd-1d8cb63b99ce","row":1,"seat":1,"price":350}]'
+```
+
+Если место свободно, ожидается `{"success":true}`. Повторный последовательный запрос на то же место должен вернуть `409 Conflict`. Запрос изменяет данные.
+
+## Ограничения и дальнейшая работа
+
+Сейчас сервис сохраняет билеты по очереди. Если второй билет в заказе отклонён, первый может остаться в базе. Следующий шаг — сохранять заказ в одной транзакции и проверять, что при ошибке ни одно место не занято.
+
+Для одновременных запросов нужна отдельная проверка. Два клиента могут прочитать один и тот же список свободных мест. Вариант решения — хранить брони отдельно с уникальным ограничением по сеансу, ряду и месту и проверить результат двумя параллельными запросами.
